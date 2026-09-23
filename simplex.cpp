@@ -190,20 +190,12 @@ private:
             int leaving_row = get_leaving_row(entering_col);
             if (leaving_row == -1) return -1; // Ilimitado
 
-            // ==========================================
-            // NOVA FORMATAÇÃO DO PIVÔ APLICADA AQUI
-            // ==========================================
             if (step_by_step) {
-                printf("Entra: %s, Sai: %s\n", 
+                printf("Entra: %s, Sai: %s, Pivo: %.6f\n", 
                        var_name[entering_col].c_str(), 
-                       var_name[basic_var[leaving_row]].c_str());
-                       
-                printf("Pivo: linha %d, coluna %s (valor %.6f)\n", 
-                       leaving_row + 1, // +1 para a contagem visual começar em 1
-                       var_name[entering_col].c_str(), 
+                       var_name[basic_var[leaving_row]].c_str(), 
                        fix_zero(mat[leaving_row][entering_col]));
             }
-            // ==========================================
 
             pivot(leaving_row, entering_col);
             iters++;
