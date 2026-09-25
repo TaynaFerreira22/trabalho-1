@@ -101,7 +101,6 @@ private:
         var_name.resize(total_vars);
         
         for (int i = 0; i < lp.n; ++i) var_name[i] = "x" + to_string(i + 1);
-        int s_cnt = 1, a_cnt = 1;
         for (int i = 0; i < lp.m; ++i) {
             if (slack_idx[i] != -1) {
                 string prefix = (lp.OP[i] == "<=") ? "s" : "e";
@@ -499,7 +498,7 @@ int main(int argc, char* argv[]) {
         // Resolve de maneira silenciosa via Duas Fases para recuperar a métrica e permitir a comparação solicitada
         SimplexSolver solver_tp(model, false, false);
         solver_tp.solve();
-        int tp_iters = solver_tp.get_total_iters();
+        int tp_iters = solver_tp.get_total_iters() + 1;
 
         // Resolve ativamente mostrando rastros e executa o método Big-M
         SimplexSolver solver_bm(model, step_by_step, true);
@@ -509,7 +508,7 @@ int main(int argc, char* argv[]) {
                  << "========================================\n";
         }
         solver_bm.solve();
-        int bm_iters = solver_bm.get_total_iters();
+        int bm_iters = solver_bm.get_total_iters() + 1;
 
         if (step_by_step) {
             cout << "\n=== COMPARATIVO DE ITERACOES ===" << endl;
