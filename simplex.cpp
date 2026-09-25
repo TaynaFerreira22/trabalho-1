@@ -40,20 +40,21 @@ struct LPModel {
 };
 
 // =======================================================================
-// MÓDULO 2: Resolvedor Simplex de Duas Fases
+// MÓDULO 2: Resolvedor Simplex
 // =======================================================================
 class SimplexSolver {
 private:
     LPModel lp;
     bool step_by_step;
+    bool use_bigm;
     
     int total_vars;
     int num_slacks, num_arts;
     
-    vector<vector<double>> mat;    // Linhas 0..m-1 = restrições, Linha m = Z
-    vector<int> basic_var;         // Índice da variável na base para cada linha
+    vector<vector<double>> mat;    
+    vector<int> basic_var;         
     vector<string> var_name;
-    vector<bool> valid_cols;       // Identifica colunas ativas (artificiais desativadas na Fase 2)
+    vector<bool> valid_cols;       
     
     vector<int> slack_idx;
     vector<int> art_idx;
@@ -100,6 +101,7 @@ private:
         var_name.resize(total_vars);
         
         for (int i = 0; i < lp.n; ++i) var_name[i] = "x" + to_string(i + 1);
+        int s_cnt = 1, a_cnt = 1;
         for (int i = 0; i < lp.m; ++i) {
             if (slack_idx[i] != -1) {
                 string prefix = (lp.OP[i] == "<=") ? "s" : "e";
@@ -142,7 +144,7 @@ private:
         for (int j = 0; j < total_vars; ++j) {
             if (valid_cols[j] && mat[lp.m][j] < min_c) {
                 min_c = mat[lp.m][j];
-                entering_col = j; // Desempate natural pela esquerda (menor índice)
+                entering_col = j; // Desempate por índice
             }
         }
         return entering_col;
@@ -179,9 +181,9 @@ private:
         }
     }
 
-    int execute_simplex_loop(int phase) {
+    int execute_simplex_loop(string phase_name) {
         int iters = 0;
-        if (step_by_step) print_tableau(phase, iters);
+        if (step_by_step) print_tableau(phase_name, iters);
 
         while (true) {
             int entering_col = get_entering_column();
@@ -191,38 +193,40 @@ private:
             if (leaving_row == -1) return -1; // Ilimitado
 
             if (step_by_step) {
-                printf("Entra: %s, Sai: %s, Pivo: %.6f\n", 
+                printf("Entra: %s, Sai: %s\n", 
                        var_name[entering_col].c_str(), 
-                       var_name[basic_var[leaving_row]].c_str(), 
+                       var_name[basic_var[leaving_row]].c_str());
+                       
+                printf("Pivo: linha %d, coluna %s (valor %.6f)\n", 
+                       leaving_row + 1, 
+                       var_name[entering_col].c_str(), 
                        fix_zero(mat[leaving_row][entering_col]));
             }
 
             pivot(leaving_row, entering_col);
             iters++;
             
-            if (step_by_step) print_tableau(phase, iters);
+            if (step_by_step) print_tableau(phase_name, iters);
         }
         return iters;
     }
 
-    // Seção 3.4: Transição Fase 1 -> Fase 2 com remoção física de linhas redundantes
-    void transition_phase1_to_phase2() {
+    // Unifica o tratamento de restrições redundantes (artificiais em base com valor zero) 
+    // após o fim da Fase 1 ou no fim do Big-M
+    void cleanup_artificials() {
         for (int i = 0; i < lp.m; ) {
             bool is_art = false;
             for (int a : art_idx) {
                 if (a != -1 && basic_var[i] == a) {
-                    is_art = true;
-                    break;
+                    is_art = true; break;
                 }
             }
 
             if (is_art) {
-                // Procura coluna legítima não artificial j com |a_ij| > 1e-9
                 int target_col = -1;
                 for (int j = 0; j < lp.n + num_slacks; ++j) {
                     if (abs(mat[i][j]) > EPS) {
-                        target_col = j;
-                        break;
+                        target_col = j; break;
                     }
                 }
 
@@ -230,25 +234,128 @@ private:
                     pivot(i, target_col);
                     i++;
                 } else {
-                    // Linha redundante: remove a linha do tableau
                     mat.erase(mat.begin() + i);
                     basic_var.erase(basic_var.begin() + i);
                     lp.m--;
-                    // Não incrementa i: a próxima linha agora está na posição i
                 }
             } else {
                 i++;
             }
         }
 
-        // Desativa todas as colunas artificiais
         for (int a : art_idx) {
             if (a != -1) valid_cols[a] = false;
         }
     }
 
-    void print_tableau(int phase, int iter) {
-        cout << "\nTableau (Fase " << phase << ", Iteracao " << iter << "):" << endl;
+    void run_two_phases() {
+        // ======= FASE 1 =======
+        if (num_arts > 0) {
+            for (int i = 0; i < lp.m; ++i) {
+                if (art_idx[i] != -1) {
+                    for (int j = 0; j <= total_vars; ++j) mat[lp.m][j] -= mat[i][j];
+                }
+            }
+            for (int a : art_idx) {
+                if (a != -1) mat[lp.m][a] = 0.0;
+            }
+
+            if (step_by_step) cout << "\n=== FASE 1 ===" << endl;
+            phase1_iters = execute_simplex_loop("Fase 1");
+
+            double w_star = fix_zero(-mat[lp.m][total_vars]);
+            if (step_by_step) printf("w = %.6f\n", w_star);
+
+            if (w_star > EPS_ZERO) {
+                status = INVIAVEL;
+                return;
+            }
+
+            cleanup_artificials();
+        } else if (step_by_step) {
+            cout << "\n=== FASE 1 ===" << endl;
+            cout << "Fase 1 dispensada (modelo ja possui base viavel inicial sem variaveis artificiais)." << endl;
+        }
+
+        // ======= FASE 2 =======
+        for (int j = 0; j <= total_vars; ++j) mat[lp.m][j] = 0.0;
+        
+        for (int j = 0; j < lp.n; ++j) {
+            mat[lp.m][j] = (lp.sentido == "MAX") ? -lp.C[j] : lp.C[j];
+        }
+        
+        for (int i = 0; i < lp.m; ++i) {
+            int b_var = basic_var[i];
+            if (abs(mat[lp.m][b_var]) > EPS) {
+                double factor = mat[lp.m][b_var];
+                for (int j = 0; j <= total_vars; ++j) {
+                    mat[lp.m][j] -= factor * mat[i][j];
+                }
+            }
+        }
+
+        if (step_by_step) cout << "\n=== FASE 2 ===" << endl;
+        phase2_iters = execute_simplex_loop("Fase 2");
+
+        if (phase2_iters == -1) status = ILIMITADA;
+        else status = OTIMA;
+    }
+
+    void run_bigm() {
+        const double M = 1000000.0; // Penalidade Big-M
+        
+        for (int j = 0; j <= total_vars; ++j) mat[lp.m][j] = 0.0;
+        
+        // Zera penalidade base (se MAX, -C; se MIN, C)
+        for (int j = 0; j < lp.n; ++j) {
+            mat[lp.m][j] = (lp.sentido == "MAX") ? -lp.C[j] : lp.C[j];
+        }
+        
+        // Atribui penalidade M para as variáveis artificiais no Tableau de Z
+        for (int a : art_idx) {
+            if (a != -1) mat[lp.m][a] = M;
+        }
+        
+        // Canonicalização das artificiais
+        for (int i = 0; i < lp.m; ++i) {
+            int b_var = basic_var[i];
+            if (abs(mat[lp.m][b_var]) > EPS) {
+                double factor = mat[lp.m][b_var];
+                for (int j = 0; j <= total_vars; ++j) {
+                    mat[lp.m][j] -= factor * mat[i][j];
+                }
+            }
+        }
+        
+        if (step_by_step) cout << "\n=== FASE UNICA (BIG-M) ===" << endl;
+        phase2_iters = execute_simplex_loop("Big-M");
+        
+        if (phase2_iters == -1) {
+            status = ILIMITADA;
+            return;
+        }
+        
+        // Verifica viabilidade observando se alguma artificial permaneceu > 0 na base
+        bool feasible = true;
+        for (int i = 0; i < lp.m; ++i) {
+            for (int a : art_idx) {
+                if (a != -1 && basic_var[i] == a) {
+                    if (mat[i][total_vars] > EPS_ZERO) feasible = false;
+                }
+            }
+        }
+        
+        if (!feasible) {
+            status = INVIAVEL;
+            return;
+        }
+        
+        cleanup_artificials(); // Elimina as que permaneceram em base valendo 0 (redundância)
+        status = OTIMA;
+    }
+
+    void print_tableau(string phase_name, int iter) {
+        cout << "\nTableau (" << phase_name << ", Iteracao " << iter << "):" << endl;
         cout << "Basica\t";
         for (int j = 0; j < total_vars; ++j) cout << var_name[j] << "\t";
         cout << "RHS" << endl;
@@ -284,7 +391,6 @@ private:
                 if (basic_var[i] == j) { is_basic = true; break; }
             }
             
-            // Variável não básica com custo reduzido zero
             if (!is_basic && abs(mat[lp.m][j]) <= EPS_ZERO) {
                 return j;
             }
@@ -293,74 +399,23 @@ private:
     }
 
 public:
-    SimplexSolver(const LPModel& input_model, bool step) 
-        : lp(input_model), step_by_step(step) {}
+    SimplexSolver(const LPModel& input_model, bool step, bool bigm) 
+        : lp(input_model), step_by_step(step), use_bigm(bigm) {}
+
+    int get_total_iters() const {
+        return phase1_iters + phase2_iters;
+    }
 
     void solve() {
         normalize_rhs();
         setup_variables();
         build_initial_tableau();
 
-        // ======= FASE 1 =======
-        if (num_arts > 0) {
-            for (int i = 0; i < lp.m; ++i) {
-                if (art_idx[i] != -1) {
-                    for (int j = 0; j <= total_vars; ++j) mat[lp.m][j] -= mat[i][j];
-                }
-            }
-            // Força 0 nas colunas das próprias artificiais
-            for (int a : art_idx) {
-                if (a != -1) mat[lp.m][a] = 0.0;
-            }
-
-            if (step_by_step) cout << "\n=== FASE 1 ===" << endl;
-            phase1_iters = execute_simplex_loop(1);
-
-            double w_star = fix_zero(-mat[lp.m][total_vars]);
-            if (step_by_step) printf("w = %.6f\n", w_star);
-
-            // Se w* > 1e-7, o problema é inviável
-            if (w_star > EPS_ZERO) {
-                status = INVIAVEL;
-                return;
-            }
-
-            // Realiza a transição removendo redundâncias e retirando artificiais da base
-            transition_phase1_to_phase2();
-        }else if (step_by_step) {
-            cout << "\n=== FASE 1 ===" << endl;
-            cout << "Fase 1 dispensada (modelo ja possui base viavel inicial sem variaveis artificiais)." << endl;
-        }
-
-        // ======= FASE 2 =======
-        for (int j = 0; j <= total_vars; ++j) mat[lp.m][j] = 0.0;
-        
-        for (int j = 0; j < lp.n; ++j) {
-            mat[lp.m][j] = (lp.sentido == "MAX") ? -lp.C[j] : lp.C[j];
-        }
-        
-        // Canonicalização
-        for (int i = 0; i < lp.m; ++i) {
-            int b_var = basic_var[i];
-            if (abs(mat[lp.m][b_var]) > EPS) {
-                double factor = mat[lp.m][b_var];
-                for (int j = 0; j <= total_vars; ++j) {
-                    mat[lp.m][j] -= factor * mat[i][j];
-                }
-            }
-        }
-
-        if (step_by_step) cout << "\n=== FASE 2 ===" << endl;
-        phase2_iters = execute_simplex_loop(2);
-
-        if (phase2_iters == -1) {
-            status = ILIMITADA;
-        } else {
-            status = OTIMA;
-        }
+        if (use_bigm) run_bigm();
+        else run_two_phases();
     }
 
-    void print_results() {
+    void print_results(bool print_dual) {
         if (status == INVIAVEL) {
             cout << "STATUS: INVIAVEL\n";
             return;
@@ -409,6 +464,15 @@ public:
                 cout << "\n";
             }
         }
+        
+        // Impressão das variáveis duais (preços-sombra) associados às colunas das variáveis de folga/excesso
+        if (print_dual) {
+            cout << "DUAL:";
+            for (int j = lp.n; j < lp.n + num_slacks; ++j) {
+                printf(" %.6f", fix_zero(mat[lp.m][j]));
+            }
+            cout << "\n";
+        }
     }
 };
 
@@ -417,16 +481,51 @@ public:
 // =======================================================================
 int main(int argc, char* argv[]) {
     bool step_by_step = false;
+    bool use_bigm = false;
+    bool print_dual = false;
+    
+    // Leitura dos argumentos
     for (int i = 1; i < argc; ++i) {
-        if (string(argv[i]) == "-t") step_by_step = true;
+        string arg = argv[i];
+        if (arg == "-t") step_by_step = true;
+        if (arg == "-bigm") use_bigm = true;
+        if (arg == "-dual") print_dual = true;
     }
 
     LPModel model;
     if (!model.read_input()) return 0;
 
-    SimplexSolver solver(model, step_by_step);
-    solver.solve();
-    solver.print_results();
+    if (use_bigm) {
+        // Resolve de maneira silenciosa via Duas Fases para recuperar a métrica e permitir a comparação solicitada
+        SimplexSolver solver_tp(model, false, false);
+        solver_tp.solve();
+        int tp_iters = solver_tp.get_total_iters();
+
+        // Resolve ativamente mostrando rastros e executa o método Big-M
+        SimplexSolver solver_bm(model, step_by_step, true);
+        if (step_by_step) {
+            cout << "\n========================================\n"
+                 << "      RESOLUCAO PELO METODO BIG-M      \n"
+                 << "========================================\n";
+        }
+        solver_bm.solve();
+        int bm_iters = solver_bm.get_total_iters();
+
+        if (step_by_step) {
+            cout << "\n=== COMPARATIVO DE ITERACOES ===" << endl;
+            cout << "Duas Fases: " << tp_iters << " iteracao(oes)" << endl;
+            cout << "Big-M:      " << bm_iters << " iteracao(oes)" << endl;
+            cout << "================================\n" << endl;
+        }
+
+        // Output canônico respeitando os dados computados pelo Big-M e Duais
+        solver_bm.print_results(print_dual);
+    } else {
+        // Execução padrão via Duas Fases
+        SimplexSolver solver(model, step_by_step, false);
+        solver.solve();
+        solver.print_results(print_dual);
+    }
 
     return 0;
 }
